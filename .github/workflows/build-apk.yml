@@ -14,10 +14,6 @@ jobs:
   build:
     name: Build debug APK
     runs-on: ubuntu-latest
-    env:
-      # Gradle's buildBackend runs make for the four phone arches, which find
-      # their compilers in ~/toolchains/<triplet>-cross/bin
-      TOOLCHAINS_URL: https://github.com/ravindu644/Droidspaces-OSS/releases/download/compilers-25843896720
     steps:
     - uses: actions/checkout@v5
       with:
@@ -31,29 +27,11 @@ jobs:
         distribution: 'temurin'
         cache: gradle
 
-    - name: Cache toolchains
-      id: toolchains
-      uses: actions/cache@v4
-      with:
-        path: ~/toolchains
-        key: musl-toolchains-${{ env.TOOLCHAINS_URL }}
-
-    - name: Download toolchains
-      if: steps.toolchains.outputs.cache-hit != 'true'
-      run: |
-        mkdir -p $HOME/toolchains
-        cd $HOME/toolchains
-        for t in aarch64-linux-musl arm-linux-musleabihf i686-linux-musl x86_64-linux-musl riscv64-linux-musl; do
-          echo "[*] Downloading $t toolchain..."
-          wget -q $TOOLCHAINS_URL/$t-cross.tar.zst
-          tar -xf $t-cross.tar.zst && rm $t-cross.tar.zst
-        done
-        echo "[+] Toolchains ready."
-
     # PRoot is not in the tree: it is a prebuilt static aarch64 binary, so the
     # APK carries it as an asset. The app copies it to its files dir on first use.
     - name: Fetch proot
       run: |
+        mkdir -p Android/app/src/main/assets/binaries
         curl -fsSL -o Android/app/src/main/assets/binaries/proot-aarch64 \
           https://github.com/proot-me/proot/releases/download/v5.3.0/proot-v5.3.0-aarch64-static
         chmod 755 Android/app/src/main/assets/binaries/proot-aarch64
