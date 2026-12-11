@@ -135,49 +135,8 @@ android {
     }
 }
 
-// Build-generated assets live here, registered as an extra source root, so
-// nothing the build rewrites ever shows up as a diff.
-val generatedDir = layout.buildDirectory.dir("generated/droidspaces").get()
-android.sourceSets["main"].assets.srcDir(generatedDir.dir("assets"))
-
-val repo = rootProject.layout.projectDirectory.dir("..")
-
-// boot-module/module.prop carries the backend's version; the template lives
-// outside assets so the per-commit versionCode never shows up as a diff. The
-// autoboot script is the one init/ ships, so the two boot paths run one file.
-tasks.register<Copy>("generateBootModule") {
-    from("src/main/boot-module/module.prop") {
-        expand(mapOf("version" to dsVersionName, "versionCode" to dsVersionCodeVal))
-    }
-    from(repo.file("init/android-service/vendor/bin/droidspaces_autoboot.sh"))
-    into(generatedDir.dir("assets/boot-module"))
-    inputs.property("version", dsVersionName)
-    inputs.property("versionCode", dsVersionCodeVal)
-}
-
-// The backend the APK ships. make is incremental, so an unchanged src/ costs one no-op per arch
-val phoneArches = listOf("aarch64", "armhf", "x86_64", "x86")
-val buildBackend = tasks.register<Exec>("buildBackend") {
-    workingDir(repo)
-    commandLine(listOf("make") + phoneArches)
-    inputs.dir(repo.dir("src"))
-    inputs.file(repo.file("Makefile"))
-    // A commit or a stash changes no source, but the binary prints the commit
-    inputs.property("gitRev", gitRev)
-    outputs.files(phoneArches.map { repo.file("output/droidspaces-$it") })
-}
-val backendAssets = tasks.register<Sync>("backendAssets") {
-    from(buildBackend)
-    into(generatedDir.dir("assets/binaries"))
-}
-
-// Run before every build variant
-tasks.configureEach {
-    if (name.startsWith("pre") && name.endsWith("Build")) {
-        dependsOn("generateBootModule")
-        dependsOn(backendAssets)
-    }
-}
+// This fork ships no native backend: PRoot is an aarch64 binary copied out of
+// assets at first run, so the build has no make step and no generated assets.
 
 dependencies {
     // Compose BOM
@@ -207,20 +166,18 @@ dependencies {
     // Navigation
     implementation("androidx.navigation:navigation-compose:2.7.7")
 
-    // Drag-and-drop reordering for Compose lists (Auto boot priority screen)
-    // Every 2.x/3.x release pins Compose 1.7; the BOM above resolves it upward.
-    implementation("sh.calvin.reorderable:reorderable:3.1.0")
-
     // ViewModel
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
-
-    // Root execution - libsu
-    implementation("com.github.topjohnwu.libsu:core:5.2.1")
-    implementation("com.github.topjohnwu.libsu:io:5.2.1")
 
     // Coroutines - latest version for better performance
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
+
+    // Unpacking a PRoot rootfs. A helper binary cannot do it: the app sandbox
+    // kills the bundled busybox with SIGSYS, and PRoot needs a rootfs to exist
+    // before it can run anything. Pure Java is the only path that needs no root.
+    implementation("org.apache.commons:commons-compress:1.26.2")
+    implementation("org.tukaani:xz:1.9")
 
     // Terminal emulator (ported from LXC-Manager / termux-app)
     // 0.118.3 consumes unsupported CSI private-parameter sequences (ESC [ = / ESC [ <)
