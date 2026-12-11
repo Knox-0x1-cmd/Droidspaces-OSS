@@ -23,6 +23,8 @@ import com.droidspaces.app.ui.screen.InstallationScreen
 import com.droidspaces.app.ui.screen.MainTabScreen
 import com.droidspaces.app.ui.screen.TabItem
 import com.droidspaces.app.ui.screen.RootCheckScreen
+import com.droidspaces.app.ui.screen.ProotScreen
+import com.droidspaces.app.ui.screen.ProotTerminalScreen
 import com.droidspaces.app.ui.screen.SettingsScreen
 import com.droidspaces.app.ui.screen.RequirementsScreen
 import com.droidspaces.app.ui.screen.AutoBootPriorityScreen
@@ -123,6 +125,13 @@ sealed class Screen(val route: String) {
     data object Terminal : Screen("terminal/{containerName}") {
         fun createRoute(containerName: String) = "terminal/${Uri.encode(containerName)}"
     }
+
+    // No-root mode. Its own screens because nothing on them may reach a root shell.
+    data object Proot : Screen("proot")
+
+    data object ProotTerminal : Screen("proot_terminal/{containerName}") {
+        fun createRoute(containerName: String) = "proot_terminal/${Uri.encode(containerName)}"
+    }
 }
 
 /**
@@ -162,7 +171,13 @@ fun DroidspacesNavigation(
 
     // Determine initial destination immediately (synchronous read)
     val initialDestination = remember(prefsManager) {
-        if (prefsManager.isSetupCompleted) Screen.Home.route else Screen.Welcome.route
+        when {
+            !prefsManager.isSetupCompleted -> Screen.Welcome.route
+            // A device that already told us it has no root goes straight to the
+            // mode that works there, instead of a Home whose every action fails.
+            prefsManager.rootChecked && !prefsManager.rootAvailable -> Screen.Proot.route
+            else -> Screen.Home.route
+        }
     }
 
     var rootStatus by remember { mutableStateOf<RootStatus?>(null) }
@@ -263,16 +278,41 @@ fun DroidspacesNavigation(
                 onRootCheck = { status ->
                     rootStatus = status
                     prefsManager.rootChecked = true
+                    prefsManager.rootAvailable = status == RootStatus.Granted
                 },
                 onNavigateToInstallation = {
                     navController.navigate(Screen.Installation.route)
                 },
                 onSkip = {
+                    // No root: land in PRoot mode, which does not need any.
                     prefsManager.isSetupCompleted = true
-                    navController.navigate(Screen.Home.route) {
+                    navController.navigate(Screen.Proot.route) {
                         popUpTo(Screen.Welcome.route) { inclusive = true }
                     }
                 }
+            )
+        }
+
+        composable(
+            route = Screen.Proot.route,
+            enterTransition = setupEnterTransition,
+            exitTransition = setupExitTransition
+        ) {
+            ProotScreen(
+                onOpenContainer = { name ->
+                    navController.navigate(Screen.ProotTerminal.createRoute(name))
+                },
+                onNavigateBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.ProotTerminal.route,
+            arguments = listOf(navArgument("containerName") { type = NavType.StringType })
+        ) { entry ->
+            ProotTerminalScreen(
+                containerName = entry.arguments?.getString("containerName").orEmpty(),
+                onNavigateBack = { navController.popBackStack() }
             )
         }
 
