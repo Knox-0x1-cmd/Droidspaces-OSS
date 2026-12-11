@@ -1,0 +1,63 @@
+name: Build APK
+
+# A build-only run for a fork: no backend test suite, no Debian packages, no
+# release, no secrets. The debug APK is signed with the debug key AGP creates on
+# the runner, so it installs on a phone for testing but cannot update the real app.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    env:
+      # Gradle's buildBackend runs make for the four phone arches, which find
+      # their compilers in ~/toolchains/<triplet>-cross/bin
+      TOOLCHAINS_URL: https://github.com/ravindu644/Droidspaces-OSS/releases/download/compilers-25843896720
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        # The version code counts commits, and a shallow clone counts 1
+        fetch-depth: 0
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+        cache: gradle
+
+    - name: Cache toolchains
+      id: toolchains
+      uses: actions/cache@v4
+      with:
+        path: ~/toolchains
+        key: musl-toolchains-${{ env.TOOLCHAINS_URL }}
+
+    - name: Download toolchains
+      if: steps.toolchains.outputs.cache-hit != 'true'
+      run: |
+        mkdir -p $HOME/toolchains
+        cd $HOME/toolchains
+        for t in aarch64-linux-musl arm-linux-musleabihf i686-linux-musl x86_64-linux-musl riscv64-linux-musl; do
+          echo "[*] Downloading $t toolchain..."
+          wget -q $TOOLCHAINS_URL/$t-cross.tar.zst
+          tar -xf $t-cross.tar.zst && rm $t-cross.tar.zst
+        done
+        echo "[+] Toolchains ready."
+
+    - name: Build Android App
+      run: |
+        cd Android
+        ./gradlew assembleDebug --no-daemon --stacktrace
+
+    - name: Upload APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: droidspaces-debug-apk
+        path: Android/app/build/outputs/apk/debug/*.apk
+        if-no-files-found: error
