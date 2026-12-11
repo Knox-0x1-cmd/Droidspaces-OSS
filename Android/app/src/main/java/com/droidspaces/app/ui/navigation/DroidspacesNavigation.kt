@@ -15,14 +15,11 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.droidspaces.app.util.PreferencesManager
-import com.droidspaces.app.util.RootChecker
-import com.droidspaces.app.util.RootStatus
 import com.droidspaces.app.util.Constants
 import com.droidspaces.app.util.AnimationUtils
 import com.droidspaces.app.ui.screen.InstallationScreen
 import com.droidspaces.app.ui.screen.MainTabScreen
 import com.droidspaces.app.ui.screen.TabItem
-import com.droidspaces.app.ui.screen.RootCheckScreen
 import com.droidspaces.app.ui.screen.ProotScreen
 import com.droidspaces.app.ui.screen.ProotTerminalScreen
 import com.droidspaces.app.ui.screen.SettingsScreen
@@ -171,25 +168,16 @@ fun DroidspacesNavigation(
 
     // Determine initial destination immediately (synchronous read)
     val initialDestination = remember(prefsManager) {
-        when {
-            !prefsManager.isSetupCompleted -> Screen.Welcome.route
-            // A device that already told us it has no root goes straight to the
-            // mode that works there, instead of a Home whose every action fails.
-            prefsManager.rootChecked && !prefsManager.rootAvailable -> Screen.Proot.route
-            else -> Screen.Home.route
-        }
+        // This fork has no root path: once onboarding is done the only screen that
+        // can do anything on an unrooted phone is PRoot mode.
+        if (prefsManager.isSetupCompleted) Screen.Proot.route else Screen.Welcome.route
     }
 
-    var rootStatus by remember { mutableStateOf<RootStatus?>(null) }
-
-    // Signal content ready and check root in background if needed
+    // Signal content ready. There is no root probe here on purpose: this build has
+    // no native backend to feed, so asking su would only raise a prompt that cannot
+    // be answered on a phone that was never rooted.
     LaunchedEffect(Unit) {
         onContentReady()
-        if (prefsManager.isSetupCompleted && prefsManager.rootChecked) {
-            launch(Dispatchers.IO) {
-                rootStatus = RootChecker.checkRootAccess()
-            }
-        }
     }
 
     // Route a launcher long-press shortcut to its destination. Containers/Panel
@@ -263,28 +251,7 @@ fun DroidspacesNavigation(
         ) {
             WelcomeScreen(
                 onNavigateToRootCheck = {
-                    navController.navigate(Screen.RootCheck.route)
-                }
-            )
-        }
-
-        composable(
-            route = Screen.RootCheck.route,
-            enterTransition = setupEnterTransition,
-            exitTransition = setupExitTransition
-        ) {
-            RootCheckScreen(
-                rootStatus = rootStatus,
-                onRootCheck = { status ->
-                    rootStatus = status
-                    prefsManager.rootChecked = true
-                    prefsManager.rootAvailable = status == RootStatus.Granted
-                },
-                onNavigateToInstallation = {
-                    navController.navigate(Screen.Installation.route)
-                },
-                onSkip = {
-                    // No root: land in PRoot mode, which does not need any.
+                    // Straight to PRoot: the root check screen is gone from this fork.
                     prefsManager.isSetupCompleted = true
                     navController.navigate(Screen.Proot.route) {
                         popUpTo(Screen.Welcome.route) { inclusive = true }
