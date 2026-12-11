@@ -27,6 +27,19 @@
     <string name="feat_autoboot_title">Auto-boot on power up</string>
     <string name="feat_autoboot_desc">Automatically start containers on boot, even if the screen is locked and data is encrypted.</string>
 
+    <string name="feat_pr_distros_title">The Droidspaces distros</string>
+    <string name="feat_pr_distros_desc">Arch, Debian, Ubuntu, Kali, Alpine and more, straight from the Droidspaces rootfs repository.</string>
+    <string name="feat_pr_noroot_title">No root needed</string>
+    <string name="feat_pr_noroot_desc">Runs as a normal app. No unlocking, no flashing, no su prompt.</string>
+    <string name="feat_pr_terminal_title">A real terminal</string>
+    <string name="feat_pr_terminal_desc">Full shell with keyboard shortcuts, copy and paste, and adjustable text size.</string>
+    <string name="feat_pr_network_title">Network that works</string>
+    <string name="feat_pr_network_desc">The guest shares the phone connection, so package managers install out of the box.</string>
+    <string name="feat_pr_files_title">Your own images</string>
+    <string name="feat_pr_files_desc">Pick any rootfs tarball, or reach the app folder through /host.</string>
+    <string name="feat_pr_cleanup_title">Easy cleanup</string>
+    <string name="feat_pr_cleanup_desc">Each container is a folder the app owns, so deleting one frees its space at once.</string>
+
     <!-- Root Check Screen -->
     <string name="root_access_title">Root access</string>
     <string name="checking_root">Checking root access...</string>
