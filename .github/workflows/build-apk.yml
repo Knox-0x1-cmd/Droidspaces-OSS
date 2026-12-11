@@ -50,11 +50,19 @@ jobs:
         done
         echo "[+] Toolchains ready."
 
+    # PRoot is not in the tree: it is a prebuilt static aarch64 binary, so the
+    # APK carries it as an asset. The app copies it to its files dir on first use.
+    - name: Fetch proot
+      run: |
+        curl -fsSL -o Android/app/src/main/assets/binaries/proot-aarch64 \
+          https://github.com/proot-me/proot/releases/download/v5.3.0/proot-v5.3.0-aarch64-static
+        chmod 755 Android/app/src/main/assets/binaries/proot-aarch64
+        ls -l Android/app/src/main/assets/binaries/proot-aarch64
+
     - name: Build Android App
       run: |
         cd Android
         ./gradlew assembleDebug --no-daemon --stacktrace
-
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
