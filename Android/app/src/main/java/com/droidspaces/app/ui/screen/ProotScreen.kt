@@ -4,8 +4,10 @@ package com.droidspaces.app.ui.screen
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,16 +45,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.droidspaces.app.proot.ProotBackend
-import com.droidspaces.app.util.ContainerManager
-import com.droidspaces.app.util.ValidationUtils
+import com.droidspaces.app.util.RepoResult
+import com.droidspaces.app.util.RootfsAsset
+import com.droidspaces.app.util.RootfsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The no-root landing screen. It lists container rootfs trees the app unpacked
- * itself and opens a PRoot shell in one. Nothing here touches su, so it works on
- * a phone that has never been rooted or unlocked.
+ * The no-root landing screen.
+ *
+ * The distros are the catalog Droidspaces already publishes, so Arch, Debian,
+ * Ubuntu and the rest are one tap away without a file to hunt for. Installing
+ * one downloads it, unpacks it in process and opens a PRoot shell in it.
+ * Everything runs as the app user: no su, no root, no unlocked bootloader.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,7 +70,8 @@ fun ProotScreen(
     val scope = rememberCoroutineScope()
 
     var containers by remember { mutableStateOf(emptyList<String>()) }
-    var busy by remember { mutableStateOf(false) }
+    var assets by remember { mutableStateOf(emptyList<RootfsAsset>()) }
+    var busyLabel by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
@@ -72,23 +79,42 @@ fun ProotScreen(
     }
 
     LaunchedEffect(Unit) {
-        busy = true
-        val installed = withContext(Dispatchers.IO) { ProotBackend.install(context) }
-        busy = false
-        installed.exceptionOrNull()?.let { error = it.message }
+        withContext(Dispatchers.IO) { ProotBackend.install(context) }
+            .onFailure { error = it.message }
         refresh()
+        withContext(Dispatchers.IO) { RootfsRepository.fetchAllAssets(context) }.let { result ->
+            when (result) {
+                is RepoResult.Success -> assets = result.assets
+                is RepoResult.Error -> error = result.message
+            }
+        }
+    }
+
+    fun installAsset(asset: RootfsAsset) {
+        if (busyLabel != null) return
+        scope.launch {
+            error = null
+            busyLabel = "Downloading ${asset.name}"
+            val name = ProotBackend.uniqueName(context, asset.name)
+            val result = ProotBackend.importFromUrl(context, name, asset.downloadUrl)
+            busyLabel = null
+            result.onFailure { error = it.message }
+            refresh()
+            if (result.isSuccess) onOpenContainer(name)
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            busy = true
             error = null
-            val name = withContext(Dispatchers.IO) { importName(context, uri) }
+            busyLabel = "Unpacking"
+            val name = ProotBackend.uniqueName(context, importName(context, uri))
             val result = ProotBackend.importTarball(context, uri, name)
-            busy = false
-            result.exceptionOrNull()?.let { error = it.message }
+            busyLabel = null
+            result.onFailure { error = it.message }
             refresh()
+            if (result.isSuccess) onOpenContainer(name)
         }
     }
 
@@ -107,72 +133,107 @@ fun ProotScreen(
             ExtendedFloatingActionButton(
                 onClick = { picker.launch(arrayOf("*/*")) },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Add rootfs") },
+                text = { Text("Add tarball") },
             )
         }
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Text(
-                text = "Runs a Linux rootfs as the app user. No root, but also no " +
-                    "network isolation or boot services.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-            if (busy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            busyLabel?.let { label ->
+                item {
+                    Column {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
             }
-            error?.let {
-                Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-            if (containers.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+
+            error?.let { message ->
+                item {
                     Text(
-                        text = "No containers yet.\nAdd a rootfs tarball to start.",
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(32.dp)
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(containers) { name ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
+            }
+
+            if (containers.isNotEmpty()) {
+                item { SectionLabel("INSTALLED") }
+                items(containers) { name ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(name, style = MaterialTheme.typography.titleMedium)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { onOpenContainer(name) }) {
-                                        Text("Open")
-                                    }
-                                    IconButton(onClick = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { ProotBackend.delete(context, name) }
-                                            refresh()
+                            Text(name, style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { onOpenContainer(name) }) { Text("Open") }
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            ProotBackend.delete(context, name)
                                         }
-                                    }) {
-                                        Icon(
-                                            Icons.Default.Delete,
-                                            contentDescription = "Delete $name",
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
+                                        refresh()
                                     }
+                                }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete $name",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            item { SectionLabel("AVAILABLE FROM DROIDSPACES") }
+
+            if (assets.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Reading the rootfs repository...",
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                items(assets) { asset ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clickable(enabled = busyLabel == null) { installAsset(asset) }
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                            Text(asset.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = asset.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                            Text(
+                                text = Formatter.formatShortFileSize(context, asset.sizeBytes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -181,10 +242,20 @@ fun ProotScreen(
     }
 }
 
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)
+    )
+}
+
 /**
  * A container name from the picked file's display name. The name reaches paths
- * and a shell argument, so anything the validator rejects falls back to a fixed
- * name rather than being trimmed into something unexpected.
+ * and a shell argument, so it goes through the same sanitizer that builds the
+ * container directory.
  */
 private fun importName(context: Context, uri: Uri): String {
     val display = runCatching {
@@ -192,10 +263,9 @@ private fun importName(context: Context, uri: Uri): String {
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     }.getOrNull() ?: uri.lastPathSegment ?: "rootfs"
 
-    val base = display
+    return display
         .removeSuffix(".tar.gz")
         .removeSuffix(".tgz")
+        .removeSuffix(".tar.xz")
         .removeSuffix(".tar")
-    val cleaned = ContainerManager.sanitizeContainerName(base)
-    return if (ValidationUtils.isSafeContainerName(cleaned)) cleaned else "rootfs"
 }
