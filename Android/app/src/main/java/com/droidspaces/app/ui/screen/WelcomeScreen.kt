@@ -20,14 +20,12 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
@@ -61,17 +59,15 @@ import com.droidspaces.app.ui.component.SetupPage
 private class Feature(val icon: ImageVector, val titleRes: Int, val descRes: Int)
 
 private val Features = listOf(
-    Feature(Icons.Default.Terminal, R.string.feat_containers_title, R.string.feat_containers_desc),
-    Feature(Icons.Default.Speed, R.string.feat_overhead_title, R.string.feat_overhead_desc),
-    Feature(Icons.Default.Lock, R.string.feat_unkillable_title, R.string.feat_unkillable_desc),
-    Feature(Icons.Default.Settings, R.string.feat_init_title, R.string.feat_init_desc),
-    Feature(Icons.Default.Shield, R.string.feat_isolation_title, R.string.feat_isolation_desc),
-    Feature(Icons.Default.Usb, R.string.feat_hardware_title, R.string.feat_hardware_desc),
-    Feature(Icons.Default.VpnKey, R.string.feat_privileged_title, R.string.feat_privileged_desc),
-    Feature(Icons.Default.PowerSettingsNew, R.string.feat_autoboot_title, R.string.feat_autoboot_desc),
+    Feature(Icons.Default.Storage, R.string.feat_pr_distros_title, R.string.feat_pr_distros_desc),
+    Feature(Icons.Default.LockOpen, R.string.feat_pr_noroot_title, R.string.feat_pr_noroot_desc),
+    Feature(Icons.Default.Terminal, R.string.feat_pr_terminal_title, R.string.feat_pr_terminal_desc),
+    Feature(Icons.Default.Wifi, R.string.feat_pr_network_title, R.string.feat_pr_network_desc),
+    Feature(Icons.Default.Folder, R.string.feat_pr_files_title, R.string.feat_pr_files_desc),
+    Feature(Icons.Default.DeleteSweep, R.string.feat_pr_cleanup_title, R.string.feat_pr_cleanup_desc),
 )
 
-/* Three presets cycled over the eight pages, so a swipe always morphs between two
+/* Three presets cycled over the feature pages, so a swipe always morphs between two
  * different shapes. The welcome hero is a soft burst that settles into the first. */
 private val PageShapes = listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf, MaterialShapes.Sunny)
 
@@ -83,7 +79,7 @@ private val PageShapes = listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Clov
  * guarantee without the experimental transition scope around the whole NavHost.
  */
 @Composable
-fun WelcomeScreen(onNavigateToRootCheck: () -> Unit) {
+fun WelcomeScreen(onGetStarted: () -> Unit) {
     var started by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = started) { started = false }
 
@@ -124,7 +120,7 @@ fun WelcomeScreen(onNavigateToRootCheck: () -> Unit) {
             SetupActionBar(
                 label = stringResource(if (started) R.string.next else R.string.get_started),
                 icon = Icons.AutoMirrored.Filled.ArrowForward,
-                onClick = { if (started) onNavigateToRootCheck() else started = true }
+                onClick = { if (started) onGetStarted() else started = true }
             )
         }
     ) { innerPadding ->
