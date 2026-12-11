@@ -9,9 +9,8 @@ import com.termux.terminal.TerminalSessionClient
 /**
  * Opens a shell in a PRoot container.
  *
- * Unlike DroidspacesTerminalSession there is no su and no sh -c wrapper: the
- * session execs the app's own proot binary directly, so it runs as the app user
- * and never asks the root manager for anything.
+ * There is no su and no sh -c wrapper: the session execs the app binary itself,
+ * so it runs as the app user and never asks a root manager for anything.
  */
 object ProotTerminalSession {
     fun create(
