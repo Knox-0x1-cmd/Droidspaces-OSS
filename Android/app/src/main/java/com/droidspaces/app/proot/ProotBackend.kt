@@ -4,13 +4,13 @@ package com.droidspaces.app.proot
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import com.droidspaces.app.util.ContainerManager
-import com.droidspaces.app.util.DeviceArch
-import com.droidspaces.app.util.ValidationUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * Runs a Linux rootfs under PRoot as the app user.
@@ -22,24 +22,24 @@ import java.io.FileOutputStream
  * namespaces, so this mode shares the host network and does not isolate the
  * guest from the app sandbox.
  *
- * Everything here is owned by the app, so no su and no libsu call is involved.
+ * Everything here is owned by the app, so no su call is involved.
  */
 object ProotBackend {
     private const val PROOT_ASSET = "binaries/proot-aarch64"
-    private const val BUSYBOX_ASSET_PREFIX = "binaries/busybox-"
 
     /** The host PATH points at the app's own usr/bin, which is not in the rootfs. */
     private const val GUEST_PATH =
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+    private val SAFE_NAME = Regex("^[A-Za-z0-9._ -]+$")
+
     fun binDir(context: Context): File = File(context.filesDir, "bin")
     fun proot(context: Context): File = File(binDir(context), "proot")
-    fun busybox(context: Context): File = File(binDir(context), "busybox")
     fun tmpDir(context: Context): File = File(context.filesDir, "proot-tmp")
     fun containersDir(context: Context): File = File(context.filesDir, "proot-containers")
 
     fun containerDir(context: Context, name: String): File =
-        File(containersDir(context), ContainerManager.sanitizeContainerName(name))
+        File(containersDir(context), sanitize(name))
 
     fun rootfs(context: Context, name: String): File =
         File(containerDir(context, name), "rootfs")
@@ -52,9 +52,9 @@ object ProotBackend {
     fun installed(context: Context): Boolean = proot(context).canExecute()
 
     /**
-     * Copies both binaries out of assets once. They have to sit on a filesystem
-     * the app can execute from, which is what the files directory is; the asset
-     * itself can only be read.
+     * Copies the binary out of assets once. It has to sit on a filesystem the
+     * app can execute from, which is the files directory; the asset itself can
+     * only be read.
      */
     fun install(context: Context): Result<Unit> = runCatching {
         check(supported) { "PRoot mode needs a 64-bit ARM device" }
@@ -62,7 +62,6 @@ object ProotBackend {
         tmpDir(context).mkdirs()
         containersDir(context).mkdirs()
         copyAsset(context, PROOT_ASSET, proot(context))
-        copyAsset(context, BUSYBOX_ASSET_PREFIX + DeviceArch.suffix(context), busybox(context))
         check(proot(context).canExecute()) { "proot is not executable" }
     }
 
@@ -88,37 +87,42 @@ object ProotBackend {
             ?.sorted()
             ?: emptyList()
 
-    /**
-     * Unpacks a rootfs tarball into a container directory. busybox does the
-     * unpacking because the JDK has no tar reader, and a hand written one would
-     * still owe long names, hardlinks and sparse files to every upstream image.
-     */
-    suspend fun importTarball(
+    /** Directory-safe name: spaces become dashes, everything else unsafe is dropped. */
+    fun sanitize(name: String): String =
+        name.replace(Regex("[^A-Za-z0-9._ -]"), "")
+            .replace(" ", "-")
+            .trim()
+            .takeIf { it.isNotEmpty() && it != "." && it != ".." }
+            ?: "rootfs"
+
+    private fun isSafe(name: String): Boolean =
+        name.isNotEmpty() && name != "." && name != ".." && SAFE_NAME.matches(name)
+
+    /** A name that is safe for a path and does not shadow an existing container. */
+    fun uniqueName(context: Context, base: String): String {
+        val safe = sanitize(base)
+        if (!containerDir(context, safe).exists()) return safe
+        var index = 2
+        while (containerDir(context, "$safe-$index").exists()) index++
+        return "$safe-$index"
+    }
+
+    /** Installs from a rootfs catalog entry, the same catalog the installer reads. */
+    suspend fun importFromUrl(
         context: Context,
-        uri: Uri,
         name: String,
+        url: String,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             install(context).getOrThrow()
-            require(ValidationUtils.isSafeContainerName(name)) { "Invalid container name" }
+            require(isSafe(name)) { "Invalid container name" }
             val rootfs = rootfs(context, name)
             require(!rootfs.exists()) { "A container named '$name' already exists" }
-            rootfs.mkdirs()
 
-            val archive = File(context.cacheDir, "rootfs-import.tar.gz")
+            val archive = File(context.cacheDir, "rootfs-download${extensionOf(url)}")
             try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(archive).use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Cannot open the selected file")
-
-                val process = ProcessBuilder(
-                    busybox(context).absolutePath, "tar", "-xzf",
-                    archive.absolutePath, "-C", rootfs.absolutePath
-                ).redirectErrorStream(true).start()
-                val output = process.inputStream.bufferedReader().readText()
-                if (process.waitFor() != 0) {
-                    throw IllegalStateException("tar failed: ${output.trim()}")
-                }
+                download(url, archive)
+                RootfsArchive.extract(archive, rootfs)
             } finally {
                 archive.delete()
             }
@@ -127,10 +131,81 @@ object ProotBackend {
         }
     }
 
+    /** Installs from a tarball the user picked with the system file picker. */
+    suspend fun importTarball(
+        context: Context,
+        uri: Uri,
+        name: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            install(context).getOrThrow()
+            require(isSafe(name)) { "Invalid container name" }
+            val rootfs = rootfs(context, name)
+            require(!rootfs.exists()) { "A container named '$name' already exists" }
+
+            val archive = File(context.cacheDir, "rootfs-import.bin")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(archive).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Cannot open the selected file")
+                RootfsArchive.extract(archive, rootfs)
+            } finally {
+                archive.delete()
+            }
+
+            writeResolver(context, name)
+        }
+    }
+
+    /**
+     * GitHub serves release assets through a redirect to a signed URL, and
+     * HttpURLConnection follows it only when the host matches, so redirects are
+     * handled here instead of trusting the default.
+     */
+    private fun download(url: String, target: File) {
+        var current = url
+        repeat(5) {
+            val connection = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Droidspaces")
+            }
+            try {
+                when (connection.responseCode) {
+                    in 300..399 -> {
+                        current = connection.getHeaderField("Location")
+                            ?: throw IOException("Redirect without a target")
+                    }
+                    200 -> {
+                        connection.inputStream.use { input ->
+                            FileOutputStream(target).use { output -> input.copyTo(output) }
+                        }
+                        return
+                    }
+                    else -> throw IOException("Download failed: HTTP ${connection.responseCode}")
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+
+    private fun extensionOf(url: String): String = when {
+        url.endsWith(".tar.xz", ignoreCase = true) -> ".tar.xz"
+        url.endsWith(".tar.gz", ignoreCase = true) -> ".tar.gz"
+        else -> ".tar.xz"
+    }
+
     /** musl reads /etc/resolv.conf and Android has none to bind, so the guest gets a file. */
     private fun writeResolver(context: Context, name: String) {
         val etc = File(rootfs(context, name), "etc").apply { mkdirs() }
-        File(etc, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+        val resolver = File(etc, "resolv.conf")
+        // The images ship this as a symlink into systemd's runtime directory, which
+        // does not exist under PRoot. Writing through it would fail, so unlink first.
+        resolver.delete()
+        resolver.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
     }
 
     fun delete(context: Context, name: String): Result<Unit> = runCatching {
@@ -161,7 +236,7 @@ object ProotBackend {
         )
     }
 
-    /** Environment for the proot process itself; the guest inherits it through env -i. */
+    /** Environment for the proot process itself; the guest inherits it. */
     fun guestEnv(context: Context): List<String> = listOf(
         "PROOT_TMP_DIR=${tmpDir(context).absolutePath}",
         "PATH=$GUEST_PATH",
